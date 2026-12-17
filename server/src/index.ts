@@ -1,6 +1,6 @@
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { RegoleDiGioco, SEED_POI } from "@herithunt/shared";
+import { ID_ITINERARIO_DEMO, RegoleDiGioco, SEED_POI } from "@herithunt/shared";
 import {
   AdattatoreClassificaInMemoria,
   AdattatoreRegistroInMemoria,
@@ -36,10 +36,24 @@ if (modalitaStorage === "memoria") {
 
 const regole = new RegoleDiGioco(SEED_POI);
 const servizio = new ServizioSync(registro, proiezione, regole);
-
 const server = creaServerHttp(servizio);
-server.listen(porta, () => {
-  console.log(
-    `Server HeritHunt attivo su http://localhost:${porta} (storage: ${modalitaStorage})`
-  );
+
+async function avvia(): Promise<void> {
+  const eventiDemo = await registro.getEventi(ID_ITINERARIO_DEMO);
+  const classificaDemo = await proiezione.getClassifica(ID_ITINERARIO_DEMO);
+  if (eventiDemo.length > 0 && classificaDemo.length === 0) {
+    await servizio.ricostruisciClassifica(ID_ITINERARIO_DEMO);
+    console.log(`Proiezione ricostruita per ${ID_ITINERARIO_DEMO}`);
+  }
+
+  server.listen(porta, () => {
+    console.log(
+      `Server HeritHunt attivo su http://localhost:${porta} (storage: ${modalitaStorage})`
+    );
+  });
+}
+
+avvia().catch((err) => {
+  console.error("Errore avvio server:", err);
+  process.exit(1);
 });

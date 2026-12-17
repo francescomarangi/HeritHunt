@@ -117,6 +117,15 @@ export function creaServerHttp(servizio: ServizioSync): Server {
           return;
         }
 
+        if (metodo === "POST" && url.pathname === "/classifica/ricostruisci") {
+          const idItinerario =
+            url.searchParams.get("itinerario")?.trim() || ID_ITINERARIO_DEMO;
+          const classifica =
+            await servizio.ricostruisciClassifica(idItinerario);
+          inviaJson(res, 200, { idItinerario, classifica });
+          return;
+        }
+
         inviaJson(res, 404, { errore: "Rotta non trovata" });
       } catch (err) {
         if (res.headersSent) {

@@ -78,6 +78,46 @@ function validaEvento(val: unknown): EsitoValidazione {
   };
 }
 
+export function calcolaClassificaDaEventi(
+  eventi: EventoDiGioco[],
+  idItinerario: string,
+  regole: RegoleDiGioco
+): VoceClassifica[] {
+  const ordinati = eventi
+    .filter((e) => e.idItinerario === idItinerario)
+    .sort((a, b) => a.timestamp - b.timestamp || a.id.localeCompare(b.id));
+
+  const puntiPerSquadra = new Map<string, number>();
+  const poiRisposti = new Set<string>();
+
+  for (const evento of ordinati) {
+    if (!puntiPerSquadra.has(evento.idSquadra)) {
+      puntiPerSquadra.set(evento.idSquadra, 0);
+    }
+    if (evento.tipo !== "RISPOSTA_QUIZ") {
+      continue;
+    }
+
+    const chiave = JSON.stringify([evento.idSquadra, evento.idPoi]);
+    if (poiRisposti.has(chiave)) {
+      continue;
+    }
+    poiRisposti.add(chiave);
+
+    const punti = regole.calcolaPunteggio(evento);
+    puntiPerSquadra.set(
+      evento.idSquadra,
+      (puntiPerSquadra.get(evento.idSquadra) ?? 0) + punti
+    );
+  }
+
+  return Array.from(puntiPerSquadra.entries(), ([idSquadra, punti]) => ({
+    idSquadra,
+    idItinerario,
+    punti,
+  }));
+}
+
 export class ServizioSync {
   constructor(
     private readonly registro: IPortaRegistroEventi,
@@ -123,40 +163,9 @@ export class ServizioSync {
     idItinerario: string
   ): Promise<VoceClassifica[]> {
     const eventi = await this.registro.getEventi(idItinerario);
-    const ordinati = [...eventi].sort(
-      (a, b) => a.timestamp - b.timestamp || a.id.localeCompare(b.id)
-    );
-
-    const puntiPerSquadra = new Map<string, number>();
-    const poiRisposti = new Set<string>();
-
-    for (const evento of ordinati) {
-      if (!puntiPerSquadra.has(evento.idSquadra)) {
-        puntiPerSquadra.set(evento.idSquadra, 0);
-      }
-      if (evento.tipo !== "RISPOSTA_QUIZ") {
-        continue;
-      }
-
-      const chiave = `${evento.idSquadra}:${evento.idPoi}`;
-      if (poiRisposti.has(chiave)) {
-        continue;
-      }
-      poiRisposti.add(chiave);
-
-      const punti = this.regole.calcolaPunteggio(evento);
-      puntiPerSquadra.set(
-        evento.idSquadra,
-        (puntiPerSquadra.get(evento.idSquadra) ?? 0) + punti
-      );
-    }
-
-    const voci: VoceClassifica[] = Array.from(
-      puntiPerSquadra.entries(),
-      ([idSquadra, punti]) => ({ idSquadra, idItinerario, punti })
-    );
+    const voci = calcolaClassificaDaEventi(eventi, idItinerario, this.regole);
     await this.proiezione.sostituisciClassifica(idItinerario, voci);
-    return voci;
+    return this.proiezione.getClassifica(idItinerario);
   }
 
   async getClassifica(idItinerario: string): Promise<VoceClassifica[]> {
