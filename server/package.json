@@ -4,5 +4,11 @@
   "type": "module",
   "dependencies": {
     "@herithunt/shared": "1.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12"
+  },
+  "scripts": {
+    "start": "node dist/index.js"
   }
 }
