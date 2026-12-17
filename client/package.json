@@ -1,0 +1,8 @@
+{
+  "name": "@herithunt/client",
+  "version": "1.0.0",
+  "type": "module",
+  "dependencies": {
+    "@herithunt/shared": "1.0.0"
+  }
+}

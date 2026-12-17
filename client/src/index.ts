@@ -1,0 +1,1 @@
+import { NOME_APP } from "@herithunt/shared"; console.log("Client pronto:", NOME_APP);
