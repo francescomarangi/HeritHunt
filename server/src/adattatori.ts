@@ -9,10 +9,11 @@ export class AdattatoreRegistroInMemoria implements IPortaRegistroEventi {
   private readonly idsElaborati = new Set<string>();
 
   async aggiungiSeAssente(evento: EventoDiGioco): Promise<boolean> {
-    if (this.idsElaborati.has(evento.id)) {
+    const chiave = evento.id.toLowerCase();
+    if (this.idsElaborati.has(chiave)) {
       return false;
     }
-    this.idsElaborati.add(evento.id);
+    this.idsElaborati.add(chiave);
     this.eventi.push({ ...evento });
     return true;
   }

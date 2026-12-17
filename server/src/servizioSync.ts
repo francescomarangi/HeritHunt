@@ -24,8 +24,15 @@ type EsitoValidazione =
   | { ok: true; evento: EventoDiGioco }
   | { ok: false; id: string; motivo: string };
 
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 function isStringaValida(val: unknown): val is string {
   return typeof val === "string" && val.trim().length > 0;
+}
+
+function isUuidValido(val: unknown): val is string {
+  return typeof val === "string" && UUID_REGEX.test(val);
 }
 
 function validaEvento(val: unknown): EsitoValidazione {
@@ -35,8 +42,8 @@ function validaEvento(val: unknown): EsitoValidazione {
   const o = val as Record<string, unknown>;
   const id = typeof o.id === "string" ? o.id : "";
 
-  if (!isStringaValida(o.id)) {
-    return { ok: false, id, motivo: "id mancante o vuoto" };
+  if (!isUuidValido(o.id)) {
+    return { ok: false, id, motivo: "id non è un UUID valido" };
   }
   if (o.tipo !== "POI_RAGGIUNTO" && o.tipo !== "RISPOSTA_QUIZ") {
     return { ok: false, id, motivo: "tipo non supportato" };
