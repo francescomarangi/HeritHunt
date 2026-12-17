@@ -10,6 +10,7 @@ import {
   type EventoDiGioco,
   type IObserver,
   type NomeStatoMissione,
+  type PuntoDiInteresse,
   type VoceClassifica,
 } from "@herithunt/shared";
 import {
@@ -18,12 +19,25 @@ import {
   StrategiaSimulazione,
   type EsitoRilevazione,
 } from "./geofencing.js";
+import {
+  RepositoryIndexedDB,
+  type EventoOutbox,
+  type RispostaSalvata,
+} from "./repository.js";
 
 interface EsitoQuiz {
   risposta: string;
   corretta: boolean;
   punti: number;
 }
+
+interface PacchettoItinerario {
+  versione: number;
+  idItinerario: string;
+  puntiDiInteresse: PuntoDiInteresse[];
+}
+
+const URL_PACCHETTO = "/contenuti/itinerario-demo.json";
 
 const VIEW_W = 320;
 const VIEW_H = 320;
@@ -52,14 +66,26 @@ const COLORE_STATO: Record<NomeStatoMissione, string> = {
   SINCRONIZZATA: "#0f766e",
 };
 
+const ID_GIOCATORE = "giocatore-demo";
 const SQUADRA_LOCALE = "Squadra Demo (tu)";
 
 export function App() {
-  const [missioni] = useState(
+  const [pois, setPois] = useState<PuntoDiInteresse[]>(SEED_POI);
+  const [missioni, setMissioni] = useState(
     () =>
       new Map(SEED_POI.map((p): [string, Missione] => [p.id, new Missione(p)]))
   );
   const [, setTick] = useState(0);
+  const [caricamento, setCaricamento] = useState(true);
+  const [erroreDb, setErroreDb] = useState<string | null>(null);
+  const [outbox, setOutbox] = useState<EventoOutbox[]>([]);
+
+  const [online, setOnline] = useState(() => navigator.onLine);
+  const [versioneContenuto, setVersioneContenuto] = useState<number | null>(
+    null
+  );
+  const [statoSw, setStatoSw] = useState("non attivo");
+
   const [poiSelezionatoId, setPoiSelezionatoId] = useState(SEED_POI[0].id);
   const [opzioneScelta, setOpzioneScelta] = useState("");
   const [esiti, setEsiti] = useState<Record<string, EsitoQuiz>>({});
@@ -73,7 +99,8 @@ export function App() {
   const [esitoGeo, setEsitoGeo] = useState<EsitoRilevazione | null>(null);
   const [erroreGeo, setErroreGeo] = useState<string | null>(null);
 
-  const regole = useMemo(() => new RegoleDiGioco(SEED_POI), []);
+  const repository = useMemo(() => new RepositoryIndexedDB(), []);
+  const regole = useMemo(() => new RegoleDiGioco(pois), [pois]);
   const busEventi = useMemo(() => new BusEventi(), []);
   const strategiaSim = useMemo(
     () =>
@@ -86,34 +113,185 @@ export function App() {
     []
   );
   const motore = useMemo(
-    () => new MotoreGeofencing(SEED_POI, busEventi, strategiaSim),
-    [busEventi, strategiaSim]
+    () => new MotoreGeofencing(pois, busEventi, strategiaSim),
+    [pois, busEventi, strategiaSim]
   );
 
+  // Stato rete e stato Service Worker
+  useEffect(() => {
+    const onOnline = () => setOnline(true);
+    const onOffline = () => setOnline(false);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+
+    if ("serviceWorker" in navigator) {
+      void navigator.serviceWorker.getRegistration().then((reg) => {
+        if (!reg) return;
+        if (reg.waiting) {
+          setStatoSw("nuova versione pronta (riapri l'app)");
+        } else if (reg.active) {
+          setStatoSw("attivo");
+        }
+
+        reg.addEventListener("updatefound", () => {
+          const worker = reg.installing;
+          if (!worker) return;
+          worker.addEventListener("statechange", () => {
+            if (worker.state === "installed" && navigator.serviceWorker.controller) {
+              setStatoSw("nuova versione pronta (riapri l'app)");
+            } else if (worker.state === "activated") {
+              setStatoSw("attivo");
+            }
+          });
+        });
+      });
+    }
+
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, []);
+
+  // Caricamento iniziale: pacchetto culturale (SWR via SW) + IndexedDB
+  useEffect(() => {
+    let attivo = true;
+
+    async function inizializza() {
+      try {
+        let poisDaSalvare: PuntoDiInteresse[] | null = null;
+        let versione: number | null = null;
+
+        try {
+          const risposta = await fetch(URL_PACCHETTO);
+          if (risposta.ok) {
+            const json = (await risposta.json()) as Partial<PacchettoItinerario>;
+            if (
+              Array.isArray(json.puntiDiInteresse) &&
+              json.puntiDiInteresse.length > 0
+            ) {
+              poisDaSalvare = json.puntiDiInteresse;
+              versione =
+                typeof json.versione === "number" ? json.versione : null;
+            }
+          }
+        } catch {
+          // Offline senza copia in cache: prosegue con IndexedDB o SEED_POI
+        }
+
+        if (poisDaSalvare) {
+          await repository.salvaPuntiDiInteresse(poisDaSalvare);
+        } else {
+          const poisSalvati =
+            await repository.getPuntiDiInteresse(ID_ITINERARIO_DEMO);
+          if (poisSalvati.length === 0) {
+            await repository.salvaPuntiDiInteresse(SEED_POI);
+          }
+        }
+
+        const [poisAttuali, missioniSalvate, risposteSalvate, eventiSalvati] =
+          await Promise.all([
+            repository.getPuntiDiInteresse(ID_ITINERARIO_DEMO),
+            repository.missioniDellItinerario(ID_ITINERARIO_DEMO),
+            repository.getRisposte(ID_ITINERARIO_DEMO),
+            repository.getTuttiEventiOutbox(),
+          ]);
+
+        if (!attivo) return;
+
+        setPois(poisAttuali);
+        setVersioneContenuto(versione);
+        setMissioni(
+          new Map(missioniSalvate.map((m): [string, Missione] => [m.poi.id, m]))
+        );
+
+        const mappaEsiti: Record<string, EsitoQuiz> = {};
+        for (const r of risposteSalvate) {
+          mappaEsiti[r.idPoi] = {
+            risposta: r.risposta,
+            corretta: r.corretta,
+            punti: r.punti,
+          };
+        }
+        setEsiti(mappaEsiti);
+        setOutbox(eventiSalvati);
+      } catch (err) {
+        if (attivo) {
+          setErroreDb(
+            err instanceof Error
+              ? err.message
+              : "Impossibile accedere a IndexedDB."
+          );
+        }
+      } finally {
+        if (attivo) {
+          setCaricamento(false);
+        }
+      }
+    }
+
+    void inizializza();
+    return () => {
+      attivo = false;
+    };
+  }, [repository]);
+
+  // Observer su BusEventi (ruoli LogicaDiGioco + CodaEventi): commit atomico prima di aggiornare la UI
   useEffect(() => {
     const observer: IObserver = {
       notify(evento) {
-        if (evento.tipo === "POI_RAGGIUNTO") {
-          missioni.get(evento.idPoi)?.entraInGeofence();
-          setPoiSelezionatoId(evento.idPoi);
-          setTick((t) => t + 1);
-        }
+        if (evento.tipo !== "POI_RAGGIUNTO") return;
+        const missione = missioni.get(evento.idPoi);
+        if (!missione || missione.stato !== "BLOCCATA") return;
+
+        const eventoGioco: EventoDiGioco = {
+          id: crypto.randomUUID(),
+          tipo: "POI_RAGGIUNTO",
+          idGiocatore: ID_GIOCATORE,
+          idSquadra: SQUADRA_LOCALE,
+          idItinerario: evento.idItinerario,
+          idPoi: evento.idPoi,
+          timestamp: evento.timestamp,
+        };
+
+        void (async () => {
+          try {
+            await repository.salvaStatoMissione(
+              evento.idItinerario,
+              evento.idPoi,
+              "DISPONIBILE",
+              eventoGioco
+            );
+            missione.entraInGeofence();
+            const aggiornati = await repository.getTuttiEventiOutbox();
+            setOutbox(aggiornati);
+            setPoiSelezionatoId(evento.idPoi);
+            setTick((t) => t + 1);
+          } catch (err) {
+            setErroreDb(
+              err instanceof Error
+                ? err.message
+                : "Errore nel salvataggio dell'evento di sblocco."
+            );
+          }
+        })();
       },
     };
+
     busEventi.addObserver(observer);
     return () => {
       busEventi.removeObserver(observer);
     };
-  }, [busEventi, missioni]);
+  }, [busEventi, missioni, repository]);
 
-  const poiAttivo =
-    SEED_POI.find((p) => p.id === poiSelezionatoId) ?? SEED_POI[0];
-  const missioneAttiva = missioni.get(poiAttivo.id)!;
-  const statoAttivo = missioneAttiva.stato;
+  const poiAttivo = pois.find((p) => p.id === poiSelezionatoId) ?? pois[0];
+  const missioneAttiva = missioni.get(poiAttivo.id);
+  const statoAttivo: NomeStatoMissione = missioneAttiva?.stato ?? "BLOCCATA";
   const esitoAttivo = esiti[poiAttivo.id];
   const cursorSvg = toSvgPoint(cursor);
 
   const puntiLocali = Object.values(esiti).reduce((tot, e) => tot + e.punti, 0);
+  const eventiInAttesa = outbox.filter((e) => e.stato === "IN_ATTESA").length;
 
   const classifica: VoceClassifica[] = [
     {
@@ -134,6 +312,7 @@ export function App() {
   }
 
   async function eseguiRilevazione() {
+    if (caricamento) return;
     setErroreGeo(null);
     try {
       const esito = await motore.rilevaPosizione();
@@ -150,7 +329,7 @@ export function App() {
   }
 
   async function handleClickMappa(e: MouseEvent<SVGSVGElement>) {
-    if (modalita !== "SIMULAZIONE") return;
+    if (modalita !== "SIMULAZIONE" || caricamento) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const x = ((e.clientX - rect.left) / rect.width) * VIEW_W;
     const y = ((e.clientY - rect.top) / rect.height) * VIEW_H;
@@ -176,41 +355,85 @@ export function App() {
     strategiaSim.impostaPosizione(cursor.lat, cursor.lng, valore);
   }
 
-  function handleAvviaQuiz() {
-    missioneAttiva.avviaQuiz();
-    setTick((t) => t + 1);
+  async function handleAvviaQuiz() {
+    if (!missioneAttiva || missioneAttiva.stato !== "DISPONIBILE") return;
+    setErroreDb(null);
+    try {
+      await repository.salvaStatoMissione(
+        ID_ITINERARIO_DEMO,
+        poiAttivo.id,
+        "IN_CORSO"
+      );
+      missioneAttiva.avviaQuiz();
+      setTick((t) => t + 1);
+    } catch (err) {
+      setErroreDb(
+        err instanceof Error ? err.message : "Errore nel salvataggio dello stato."
+      );
+    }
   }
 
-  function handleInviaRisposta() {
-    if (!opzioneScelta || missioneAttiva.stato !== "IN_CORSO") return;
+  async function handleInviaRisposta() {
+    if (!missioneAttiva || !opzioneScelta || missioneAttiva.stato !== "IN_CORSO") {
+      return;
+    }
+    setErroreDb(null);
+
+    const timestamp = Date.now();
     const evento: EventoDiGioco = {
       id: crypto.randomUUID(),
       tipo: "RISPOSTA_QUIZ",
-      idGiocatore: "giocatore-demo",
+      idGiocatore: ID_GIOCATORE,
       idSquadra: SQUADRA_LOCALE,
       idItinerario: ID_ITINERARIO_DEMO,
       idPoi: poiAttivo.id,
-      timestamp: Date.now(),
+      timestamp,
       risposta: opzioneScelta,
     };
+
     const corretta = regole.verificaRisposta(evento);
     const punti = regole.calcolaPunteggio(evento);
-    missioneAttiva.inviaRisposta();
-    setEsiti((prev) => ({
-      ...prev,
-      [poiAttivo.id]: { risposta: opzioneScelta, corretta, punti },
-    }));
-    setOpzioneScelta("");
-    setTick((t) => t + 1);
+    const rispostaSalvata: RispostaSalvata = {
+      idPoi: poiAttivo.id,
+      idItinerario: ID_ITINERARIO_DEMO,
+      risposta: opzioneScelta,
+      corretta,
+      punti,
+      timestamp,
+    };
+
+    try {
+      await repository.salvaRisposta(rispostaSalvata, evento);
+      missioneAttiva.inviaRisposta();
+      setEsiti((prev) => ({
+        ...prev,
+        [poiAttivo.id]: { risposta: opzioneScelta, corretta, punti },
+      }));
+      const aggiornati = await repository.getTuttiEventiOutbox();
+      setOutbox(aggiornati);
+      setOpzioneScelta("");
+      setTick((t) => t + 1);
+    } catch (err) {
+      setErroreDb(
+        err instanceof Error
+          ? err.message
+          : "Errore nel salvataggio della risposta su IndexedDB."
+      );
+    }
   }
 
   return (
     <div className="app">
-      <header className="topbar">
+      <header className="header">
         <h1>{NOME_APP}</h1>
         <p className="muted">
-          Client minimale con MotoreGeofencing (Strategy + Observer)
+          Rete: <strong>{online ? "Online" : "Offline"}</strong> | Service
+          Worker: <strong>{statoSw}</strong> | Contenuti:{" "}
+          <strong>
+            {versioneContenuto !== null ? `v${versioneContenuto}` : "cache/seed"}
+          </strong>
         </p>
+        {erroreDb && <p className="geo-err">Errore database locale: {erroreDb}</p>}
       </header>
 
       <main className="grid">
@@ -226,9 +449,9 @@ export function App() {
               cursor: modalita === "SIMULAZIONE" ? "crosshair" : "default",
             }}
           >
-            {SEED_POI.map((poi) => {
+            {pois.map((poi) => {
               const { x, y } = toSvgPoint(poi.coordinate);
-              const stato = missioni.get(poi.id)!.stato;
+              const stato = missioni.get(poi.id)?.stato ?? "BLOCCATA";
               const colore = COLORE_STATO[stato];
               const selezionato = poi.id === poiAttivo.id;
               const labelSinistra = poi.id === "poi-2";
@@ -312,6 +535,7 @@ export function App() {
               <button
                 type="button"
                 className="btn"
+                disabled={caricamento}
                 onClick={eseguiRilevazione}
               >
                 Rileva posizione qui
@@ -361,8 +585,8 @@ export function App() {
           </div>
 
           <div className="poi-list">
-            {SEED_POI.map((poi) => {
-              const stato = missioni.get(poi.id)!.stato;
+            {pois.map((poi) => {
+              const stato = missioni.get(poi.id)?.stato ?? "BLOCCATA";
               return (
                 <button
                   key={poi.id}
@@ -408,7 +632,12 @@ export function App() {
           )}
 
           {statoAttivo === "DISPONIBILE" && (
-            <button type="button" className="btn" onClick={handleAvviaQuiz}>
+            <button
+              type="button"
+              className="btn"
+              disabled={caricamento}
+              onClick={handleAvviaQuiz}
+            >
               Avvia quiz
             </button>
           )}
@@ -435,7 +664,7 @@ export function App() {
               <button
                 type="button"
                 className="btn"
-                disabled={!opzioneScelta}
+                disabled={!opzioneScelta || caricamento}
                 onClick={handleInviaRisposta}
               >
                 Invia risposta
@@ -455,7 +684,7 @@ export function App() {
                 Punti provvisori: +{esitoAttivo.punti}
                 <br />
                 <span className="muted">
-                  Sincronizzazione server non ancora collegata.
+                  Salvato in IndexedDB (outbox in attesa del server).
                 </span>
               </div>
             )}
@@ -481,6 +710,24 @@ export function App() {
               ))}
             </tbody>
           </table>
+
+          <div className="outbox-box">
+            <strong>Outbox locale (IndexedDB)</strong>: {eventiInAttesa} in
+            attesa
+            {outbox.length === 0 ? (
+              <p className="muted">Nessun evento in coda.</p>
+            ) : (
+              <ul className="outbox-list">
+                {outbox.map((item) => (
+                  <li key={item.id}>
+                    <code>{item.evento.tipo}</code> ({item.evento.idPoi}) —{" "}
+                    <strong>{item.stato}</strong>{" "}
+                    <span className="muted">[{item.id.slice(0, 8)}]</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         </section>
       </main>
     </div>
