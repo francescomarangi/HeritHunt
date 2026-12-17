@@ -139,4 +139,37 @@ td {
   text-align: left;
   padding: 8px 6px;
   border-bottom: 1px solid #e2e8f0;
+}.geo-panel {
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: #f8fafc;
+  font-size: 0.85rem;
+}
+
+.geo-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.geo-row .btn {
+  margin-top: 0;
+  padding: 6px 10px;
+  font-size: 0.82rem;
+}
+
+.geo-warn {
+  margin: 6px 0 0;
+  color: #b45309;
+  font-weight: 600;
+}
+
+.geo-err {
+  margin: 6px 0 0;
+  color: #b91c1c;
+  font-weight: 600;
 }

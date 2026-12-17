@@ -1,15 +1,23 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type MouseEvent } from "react";
 import {
+  BusEventi,
   ID_ITINERARIO_DEMO,
   Missione,
   NOME_APP,
   RegoleDiGioco,
   SEED_POI,
+  type Coordinate,
   type EventoDiGioco,
+  type IObserver,
   type NomeStatoMissione,
-  type PuntoDiInteresse,
   type VoceClassifica,
 } from "@herithunt/shared";
+import {
+  MotoreGeofencing,
+  StrategiaAvvicinamento,
+  StrategiaSimulazione,
+  type EsitoRilevazione,
+} from "./geofencing.js";
 
 interface EsitoQuiz {
   risposta: string;
@@ -24,10 +32,16 @@ const CENTER_LNG = 17.34;
 const METRI_PER_LAT = 111320;
 const METRI_PER_LNG = METRI_PER_LAT * Math.cos((CENTER_LAT * Math.PI) / 180);
 
-function toSvgPoint(poi: PuntoDiInteresse): { x: number; y: number } {
-  const x = VIEW_W / 2 + (poi.coordinate.lng - CENTER_LNG) * METRI_PER_LNG;
-  const y = VIEW_H / 2 - (poi.coordinate.lat - CENTER_LAT) * METRI_PER_LAT;
+function toSvgPoint(coord: Coordinate): { x: number; y: number } {
+  const x = VIEW_W / 2 + (coord.lng - CENTER_LNG) * METRI_PER_LNG;
+  const y = VIEW_H / 2 - (coord.lat - CENTER_LAT) * METRI_PER_LAT;
   return { x, y };
+}
+
+function fromSvgPoint(x: number, y: number): Coordinate {
+  const lng = CENTER_LNG + (x - VIEW_W / 2) / METRI_PER_LNG;
+  const lat = CENTER_LAT - (y - VIEW_H / 2) / METRI_PER_LAT;
+  return { lat, lng };
 }
 
 const COLORE_STATO: Record<NomeStatoMissione, string> = {
@@ -41,21 +55,63 @@ const COLORE_STATO: Record<NomeStatoMissione, string> = {
 const SQUADRA_LOCALE = "Squadra Demo (tu)";
 
 export function App() {
-const [missioni] = useState(
-  () => new Map(SEED_POI.map((p): [string, Missione] => [p.id, new Missione(p)]))
-);	
+  const [missioni] = useState(
+    () =>
+      new Map(SEED_POI.map((p): [string, Missione] => [p.id, new Missione(p)]))
+  );
   const [, setTick] = useState(0);
   const [poiSelezionatoId, setPoiSelezionatoId] = useState(SEED_POI[0].id);
   const [opzioneScelta, setOpzioneScelta] = useState("");
   const [esiti, setEsiti] = useState<Record<string, EsitoQuiz>>({});
 
+  const [cursor, setCursor] = useState<Coordinate>({
+    lat: CENTER_LAT,
+    lng: CENTER_LNG,
+  });
+  const [accuratezzaSim, setAccuratezzaSim] = useState(10);
+  const [modalita, setModalita] = useState<"SIMULAZIONE" | "GPS">("SIMULAZIONE");
+  const [esitoGeo, setEsitoGeo] = useState<EsitoRilevazione | null>(null);
+  const [erroreGeo, setErroreGeo] = useState<string | null>(null);
+
   const regole = useMemo(() => new RegoleDiGioco(SEED_POI), []);
+  const busEventi = useMemo(() => new BusEventi(), []);
+  const strategiaSim = useMemo(
+    () =>
+      new StrategiaSimulazione({
+        lat: CENTER_LAT,
+        lng: CENTER_LNG,
+        accuratezzaMetri: 10,
+        timestamp: Date.now(),
+      }),
+    []
+  );
+  const motore = useMemo(
+    () => new MotoreGeofencing(SEED_POI, busEventi, strategiaSim),
+    [busEventi, strategiaSim]
+  );
+
+  useEffect(() => {
+    const observer: IObserver = {
+      notify(evento) {
+        if (evento.tipo === "POI_RAGGIUNTO") {
+          missioni.get(evento.idPoi)?.entraInGeofence();
+          setPoiSelezionatoId(evento.idPoi);
+          setTick((t) => t + 1);
+        }
+      },
+    };
+    busEventi.addObserver(observer);
+    return () => {
+      busEventi.removeObserver(observer);
+    };
+  }, [busEventi, missioni]);
 
   const poiAttivo =
     SEED_POI.find((p) => p.id === poiSelezionatoId) ?? SEED_POI[0];
   const missioneAttiva = missioni.get(poiAttivo.id)!;
   const statoAttivo = missioneAttiva.stato;
   const esitoAttivo = esiti[poiAttivo.id];
+  const cursorSvg = toSvgPoint(cursor);
 
   const puntiLocali = Object.values(esiti).reduce((tot, e) => tot + e.punti, 0);
 
@@ -77,9 +133,47 @@ const [missioni] = useState(
     setOpzioneScelta("");
   }
 
-  function handleSimulaIngresso() {
-    missioneAttiva.entraInGeofence();
-    setTick((t) => t + 1);
+  async function eseguiRilevazione() {
+    setErroreGeo(null);
+    try {
+      const esito = await motore.rilevaPosizione();
+      setEsitoGeo(esito);
+      setCursor({ lat: esito.posizione.lat, lng: esito.posizione.lng });
+      setTick((t) => t + 1);
+    } catch (err) {
+      setErroreGeo(
+        err instanceof Error
+          ? err.message
+          : "Permesso posizione negato o timeout GPS."
+      );
+    }
+  }
+
+  async function handleClickMappa(e: MouseEvent<SVGSVGElement>) {
+    if (modalita !== "SIMULAZIONE") return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = ((e.clientX - rect.left) / rect.width) * VIEW_W;
+    const y = ((e.clientY - rect.top) / rect.height) * VIEW_H;
+    const nuovaPos = fromSvgPoint(x, y);
+    strategiaSim.impostaPosizione(nuovaPos.lat, nuovaPos.lng, accuratezzaSim);
+    setCursor(nuovaPos);
+    await eseguiRilevazione();
+  }
+
+  function handleCambiaModalita(nuova: "SIMULAZIONE" | "GPS") {
+    setModalita(nuova);
+    setErroreGeo(null);
+    if (nuova === "SIMULAZIONE") {
+      strategiaSim.impostaPosizione(cursor.lat, cursor.lng, accuratezzaSim);
+      motore.setStrategia(strategiaSim);
+    } else {
+      motore.setStrategia(new StrategiaAvvicinamento(3));
+    }
+  }
+
+  function handleCambiaAccuratezza(valore: number) {
+    setAccuratezzaSim(valore);
+    strategiaSim.impostaPosizione(cursor.lat, cursor.lng, valore);
   }
 
   function handleAvviaQuiz() {
@@ -112,10 +206,10 @@ const [missioni] = useState(
 
   return (
     <div className="app">
-      <header className="header">
+      <header className="topbar">
         <h1>{NOME_APP}</h1>
         <p className="muted">
-          Interfaccia minimale (dati in memoria, punteggi provvisori locali)
+          Client minimale con MotoreGeofencing (Strategy + Observer)
         </p>
       </header>
 
@@ -127,9 +221,13 @@ const [missioni] = useState(
             viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
             role="img"
             aria-label="Mappa dei punti di interesse"
+            onClick={handleClickMappa}
+            style={{
+              cursor: modalita === "SIMULAZIONE" ? "crosshair" : "default",
+            }}
           >
             {SEED_POI.map((poi) => {
-              const { x, y } = toSvgPoint(poi);
+              const { x, y } = toSvgPoint(poi.coordinate);
               const stato = missioni.get(poi.id)!.stato;
               const colore = COLORE_STATO[stato];
               const selezionato = poi.id === poiAttivo.id;
@@ -152,7 +250,11 @@ const [missioni] = useState(
                   />
                   <circle cx={x} cy={y} r={4} fill={colore} />
                   <text
-                    x={labelSinistra ? x - poi.raggioMetri - 8 : x + poi.raggioMetri + 8}
+                    x={
+                      labelSinistra
+                        ? x - poi.raggioMetri - 8
+                        : x + poi.raggioMetri + 8
+                    }
                     y={y + 4}
                     textAnchor={labelSinistra ? "end" : "start"}
                     fontSize={12}
@@ -164,7 +266,99 @@ const [missioni] = useState(
                 </g>
               );
             })}
+
+            <circle
+              cx={cursorSvg.x}
+              cy={cursorSvg.y}
+              r={
+                modalita === "SIMULAZIONE"
+                  ? accuratezzaSim
+                  : esitoGeo?.posizione.accuratezzaMetri ?? 10
+              }
+              fill="#0284c7"
+              fillOpacity={0.12}
+              stroke="#0284c7"
+              strokeDasharray="4 3"
+              strokeWidth={1.5}
+              pointerEvents="none"
+            />
+            <circle
+              cx={cursorSvg.x}
+              cy={cursorSvg.y}
+              r={5}
+              fill="#0284c7"
+              stroke="#ffffff"
+              strokeWidth={2}
+              pointerEvents="none"
+            />
           </svg>
+
+          <div className="geo-panel">
+            <div className="geo-row">
+              <label>
+                Modalità:{" "}
+                <select
+                  value={modalita}
+                  onChange={(e) =>
+                    handleCambiaModalita(
+                      e.target.value as "SIMULAZIONE" | "GPS"
+                    )
+                  }
+                >
+                  <option value="SIMULAZIONE">Simulazione (clic mappa)</option>
+                  <option value="GPS">GPS reale (Avvicinamento)</option>
+                </select>
+              </label>
+              <button
+                type="button"
+                className="btn"
+                onClick={eseguiRilevazione}
+              >
+                Rileva posizione qui
+              </button>
+            </div>
+
+            {modalita === "SIMULAZIONE" && (
+              <div className="geo-row">
+                <label>
+                  Accuratezza GPS simulata: <strong>{accuratezzaSim} m</strong>{" "}
+                  <input
+                    type="range"
+                    min={5}
+                    max={40}
+                    step={5}
+                    value={accuratezzaSim}
+                    onChange={(e) =>
+                      handleCambiaAccuratezza(Number(e.target.value))
+                    }
+                  />
+                </label>
+              </div>
+            )}
+
+            {esitoGeo && (
+              <div>
+                Distanza dal PoI più vicino ({esitoGeo.poiPiuVicinoId}):{" "}
+                <strong>{esitoGeo.distanzaMinimaMetri.toFixed(1)} m</strong>
+                <br />
+                Conferme nella geofence:{" "}
+                <strong>
+                  {esitoGeo.conferme} / {esitoGeo.confermeRichieste}
+                </strong>{" "}
+                {esitoGeo.poiInGeofenceId
+                  ? `(${esitoGeo.poiInGeofenceId})`
+                  : "(fuori dai cerchi)"}
+                {esitoGeo.segnaleImpreciso && (
+                  <p className="geo-warn">
+                    Segnale impreciso (&gt; 20 m): richieste 3 conferme
+                    consecutive.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {erroreGeo && <p className="geo-err">{erroreGeo}</p>}
+          </div>
 
           <div className="poi-list">
             {SEED_POI.map((poi) => {
@@ -207,13 +401,10 @@ const [missioni] = useState(
           <p>{poiAttivo.storia}</p>
 
           {statoAttivo === "BLOCCATA" && (
-            <button
-              type="button"
-              className="btn"
-              onClick={handleSimulaIngresso}
-            >
-              Simula ingresso geofence (provvisorio)
-            </button>
+            <p className="muted">
+              Clicca dentro il cerchio del PoI sulla mappa e conferma 3 letture
+              consecutive per sbloccare la missione.
+            </p>
           )}
 
           {statoAttivo === "DISPONIBILE" && (
