@@ -1,7 +1,8 @@
-import type { EventoDiGioco, VoceClassifica } from "@herithunt/shared";
+import type { EventoDiGioco } from "@herithunt/shared";
 import type {
   IPortaProiezioneClassifica,
   IPortaRegistroEventi,
+  VoceClassificaConBadge,
 } from "./porte.js";
 
 export class AdattatoreRegistroInMemoria implements IPortaRegistroEventi {
@@ -26,19 +27,19 @@ export class AdattatoreRegistroInMemoria implements IPortaRegistroEventi {
 }
 
 export class AdattatoreClassificaInMemoria implements IPortaProiezioneClassifica {
-  private readonly classifiche = new Map<string, VoceClassifica[]>();
+  private readonly classifiche = new Map<string, VoceClassificaConBadge[]>();
 
-  async getClassifica(idItinerario: string): Promise<VoceClassifica[]> {
+  async getClassifica(idItinerario: string): Promise<VoceClassificaConBadge[]> {
     const voci = this.classifiche.get(idItinerario) ?? [];
-    return voci.map((v) => ({ ...v }));
+    return voci.map((v) => ({ ...v, badge: [...v.badge] }));
   }
 
   async sostituisciClassifica(
     idItinerario: string,
-    voci: VoceClassifica[]
+    voci: VoceClassificaConBadge[]
   ): Promise<void> {
     const ordinate = [...voci]
-      .map((v) => ({ ...v }))
+      .map((v) => ({ ...v, badge: [...v.badge] }))
       .sort(
         (a, b) =>
           b.punti - a.punti || a.idSquadra.localeCompare(b.idSquadra)

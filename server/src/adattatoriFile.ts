@@ -1,13 +1,21 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import type { EventoDiGioco, VoceClassifica } from "@herithunt/shared";
+import type { EventoDiGioco } from "@herithunt/shared";
 import type {
   IPortaProiezioneClassifica,
   IPortaRegistroEventi,
+  VoceClassificaConBadge,
 } from "./porte.js";
 
 function isEnoent(err: unknown): boolean {
   return (err as NodeJS.ErrnoException | null)?.code === "ENOENT";
+}
+
+function copiaVoce(v: VoceClassificaConBadge): VoceClassificaConBadge {
+  return {
+    ...v,
+    badge: Array.isArray(v.badge) ? [...v.badge] : [],
+  };
 }
 
 export class AdattatoreRegistroFile implements IPortaRegistroEventi {
@@ -73,7 +81,7 @@ export class AdattatoreRegistroFile implements IPortaRegistroEventi {
 }
 
 export class AdattatoreClassificaFile implements IPortaProiezioneClassifica {
-  private classifiche = new Map<string, VoceClassifica[]>();
+  private classifiche = new Map<string, VoceClassificaConBadge[]>();
   private caricato = false;
   private coda: Promise<unknown> = Promise.resolve();
 
@@ -89,8 +97,16 @@ export class AdattatoreClassificaFile implements IPortaProiezioneClassifica {
     if (this.caricato) return;
     try {
       const raw = await readFile(this.percorsoFile, "utf8");
-      const parsed = JSON.parse(raw) as Record<string, VoceClassifica[]>;
-      this.classifiche = new Map(Object.entries(parsed));
+      const parsed = JSON.parse(raw) as Record<
+        string,
+        VoceClassificaConBadge[]
+      >;
+      this.classifiche = new Map(
+        Object.entries(parsed).map(([k, v]) => [
+          k,
+          Array.isArray(v) ? v.map(copiaVoce) : [],
+        ])
+      );
     } catch (err) {
       if (!isEnoent(err)) throw err;
     }
@@ -107,22 +123,22 @@ export class AdattatoreClassificaFile implements IPortaProiezioneClassifica {
     );
   }
 
-  getClassifica(idItinerario: string): Promise<VoceClassifica[]> {
+  getClassifica(idItinerario: string): Promise<VoceClassificaConBadge[]> {
     return this.inCoda(async () => {
       await this.assicuraCaricamento();
       const voci = this.classifiche.get(idItinerario) ?? [];
-      return voci.map((v) => ({ ...v }));
+      return voci.map(copiaVoce);
     });
   }
 
   sostituisciClassifica(
     idItinerario: string,
-    voci: VoceClassifica[]
+    voci: VoceClassificaConBadge[]
   ): Promise<void> {
     return this.inCoda(async () => {
       await this.assicuraCaricamento();
       const ordinate = [...voci]
-        .map((v) => ({ ...v }))
+        .map(copiaVoce)
         .sort(
           (a, b) =>
             b.punti - a.punti || a.idSquadra.localeCompare(b.idSquadra)

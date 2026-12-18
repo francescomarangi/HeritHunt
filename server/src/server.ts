@@ -104,7 +104,13 @@ export function creaServerHttp(servizio: ServizioSync): Server {
             return;
           }
 
-          const risultato = await servizio.sincronizza(eventi);
+          const idItinerarioDefault =
+            url.searchParams.get("itinerario")?.trim() || ID_ITINERARIO_DEMO;
+          const risultato = await servizio.sincronizza(
+            eventi,
+            Date.now(),
+            idItinerarioDefault
+          );
           inviaJson(res, 200, risultato);
           return;
         }
